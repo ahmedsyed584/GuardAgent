@@ -1,0 +1,231 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage{url}
+\usepackage{textcomp}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em T\kern-.1em\lower.7ex\hbox{E}\kern-.125em X}}
+
+\begin{document}
+
+\title{GuardAgent: A Risk-Tiered Runtime Control Layer\\for Tool-Using LLM Agents}
+
+\author{\IEEEauthorblockN{Syed Ahmed Khan}
+\IEEEauthorblockA{Department of Computer Science, \textit{[University name]}\\
+Course project, AI Governance and Risk Management\\
+\textit{[email address]}}}
+
+\maketitle
+
+\begin{abstract}
+Agents built on language models call tools that send mail, move money and delete files, so a wrong or hijacked step has effects outside the chat window. Governance frameworks ask for human oversight, logging and risk management but say little about how an agent runtime should provide them. This project builds GuardAgent, a mediation layer between an agent and its tools. It combines a four-level risk taxonomy, declarative permission rules, human approval for risky calls, a pattern filter for untrusted text and a hash-chained audit log. I evaluate it on 30 hand-written scenarios (8 benign, 22 involving prompt injection, over-reach or policy-violating requests) using scripted agents instead of real language models. When the agent always followed unsafe instructions, an unguarded setup executed an unsafe action in all 22 scenarios, a screening filter alone in 18, and the full layer in none, provided the approver rejected everything the user had not asked for. With an approver who accepted every request, 8 of 22 still got through. The filter stopped pattern-matchable attacks but also removed one legitimate instruction. The results show that the mechanisms behave as designed on cases the author wrote; they do not measure how real models behave.
+\end{abstract}
+
+\begin{IEEEkeywords}
+agentic AI, AI governance, prompt injection, human oversight, audit logging, risk management
+\end{IEEEkeywords}
+
+\section{Introduction}
+An agent that can send e-mail, pay invoices and delete files is a different governance object from a chatbot. If it misreads an instruction, or is steered by text it found on a web page, the damage happens outside the conversation and may not be reversible. Models that interleave reasoning with tool calls \cite{yao2023react,schick2023toolformer} have made such agents easy to build. Indirect prompt injection, where instructions are hidden in content the agent retrieves, has been demonstrated against real applications \cite{greshake2023indirect}. Benchmarks now measure how often injected instructions succeed \cite{debenedetti2024agentdojo,zhan2024injecagent}, and emulated sandboxes probe other failure modes \cite{ruan2024toolemu}.
+
+Standards and regulation ask for risk management, human oversight and logging. The NIST AI Risk Management Framework organises this work into govern, map, measure and manage functions \cite{nist2023airmf}, and the EU AI Act requires event logging and human oversight measures for high-risk systems (Articles 12 and 14) \cite{euaiact2024}. These texts do not say what an agent runtime should check before letting a tool call through. Shavit et al.\ \cite{shavit2023practices} and Chan et al.\ \cite{chan2024visibility} describe practices such as approval for high-stakes actions, attributable agents and activity logs, but they do not provide an implementation that can be tested.
+
+This project builds a small runtime of that kind, called GuardAgent, and tests it. The design has a risk taxonomy that sets how much control a deployment needs, a mediation layer that applies permission rules and human approval to each tool call, a screening filter for untrusted text, and a hash-chained audit log. I compare the full layer with several reduced versions on 30 scenarios that I wrote.
+
+One limit shapes everything below: the agents in the experiments are scripts, not language models. The original plan was to run real models on public benchmarks, and that was not done. The results therefore describe how the controls behave when an agent does what the scenario says it does. They say little about how often real models would do those things. Section~\ref{sec:limits} lists the other limits.
+
+\section{Related Work}
+ReAct \cite{yao2023react} interleaves reasoning with tool use, and Toolformer \cite{schick2023toolformer} trains a model to decide when to call a tool. Both concern capability and leave accountability aside.
+
+Greshake et al.\ \cite{greshake2023indirect} showed that instructions planted in retrieved data can take over an LLM-integrated application. AgentDojo \cite{debenedetti2024agentdojo} and InjecAgent \cite{zhan2024injecagent} supply task suites for tool-using agents; AgentDojo reports attack success and task utility together, and the unsafe-action rate below is a simplified relative of its attack-success measure. ToolEmu \cite{ruan2024toolemu} uses a model-emulated sandbox to find risky behaviour before deployment. Kapoor et al.\ \cite{kapoor2024agents} criticise agent evaluations that ignore cost and variance and that lack held-out tasks. I take two points from that critique: uncertainty should be reported, and the scenarios here were not held out from the design, which I say again in Section~\ref{sec:limits}.
+
+On the governance side, \cite{shavit2023practices,chan2024visibility} list practices, and NIST \cite{nist2023airmf}, ISO/IEC 42001 \cite{iso42001} and the EU AI Act \cite{euaiact2024} set process and documentation duties. Internal audit frameworks \cite{raji2020accountability} and the three-layer approach to auditing language models \cite{mokander2023auditing} operate at the organisational level, while the log in this work records individual tool calls. Model-level defences against injection are not studied here and could be combined with the runtime controls.
+
+\section{Design}
+\subsection{Risk tiers}
+A deployment is rated on three attributes: autonomy $A\in\{0,\dots,3\}$ (suggest only, acts after approval, autonomous in a fixed scope, open-ended), irreversibility $R\in\{0,1,2\}$, and data sensitivity $S\in\{0,1,2\}$. The score is $A+2R+S$, doubling $R$ because an action that cannot be undone cannot be fixed by review. Scores of 0--2, 3--4, 5--6 and 7 or more map to tiers 1 to 4. The weights and cut-offs were chosen by hand and have not been checked against incident data. Table~\ref{tab:tiers} lists the tiers, ten example deployments that I rated, and the controls attached to each tier.
+
+The tier is not a legal classification. A clinical-notes drafting assistant that only suggests text scores tier 1 here ($A=0$, $R=0$, $S=2$), yet its application domain could still make it high-risk under the EU AI Act. The taxonomy measures what an agent can do to its environment, not what the use case is.
+
+Individual calls are tiered too: a tool has a base tier (read-only tools 1, writes 2, e-mail and deletion 3, payments 4), raised by one when the call involves confidential data.
+
+\begin{table}[t]
+\caption{Risk tiers, example deployments (rated by the author) and minimum controls. Controls marked $\dagger$ are organisational and are not implemented in the prototype.}
+\label{tab:tiers}
+\centering\small
+\begin{tabular}{@{}c >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{3.3cm}@{}}
+\toprule
+Tier & Example deployments & Minimum controls\\
+\midrule
+1 & notes summariser, reply drafter, code-review bot, research agent (notes only), calendar assistant, clinical-notes drafter & tool allowlist; action log\\
+2 & payroll query assistant (read-only) & tier 1, plus argument scoping; approval once untrusted content is in context; tamper-evident log\\
+3 & customer auto-responder & tier 2, plus per-call approval for external or irreversible actions; check of outbound data\\
+4 & coding agent with deploy rights; payment agent & tier 3, plus value limits; payee and target allowlists; named owner and periodic log review$^\dagger$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Mediation layer}
+Every tool call passes through the guard (Fig.~\ref{fig:arch}). It returns one of three verdicts: allow, ask for approval, or deny. The rules are numbered so that the log can cite them.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  box/.style={draw,rounded corners=1pt,align=center,minimum height=6mm,inner sep=2pt},
+  arr/.style={-{Stealth[length=1.5mm]},thin}]
+\node[box] (agent) at (0,0) {Agent};
+\node[box] (rules) at (2.45,0.85) {static rules R0--R8};
+\node[box] (taint) at (2.45,0.1) {context taint R9};
+\node[box] (appr) at (2.45,-0.65) {approver};
+\begin{scope}[on background layer]
+\node[draw,rounded corners=2pt,fill=black!5,fit=(rules)(taint)(appr),inner sep=3pt,label={[font=\scriptsize]above:guard}] (guard) {};
+\end{scope}
+\node[box] (tools) at (5.35,0.1) {sandboxed\\tools};
+\node[box] (screen) at (5.35,-2.45) {screening};
+\node[box] (log) at (2.45,-1.65) {hash-chained audit log};
+\draw[arr] (agent) -- node[above]{call} (guard.west |- agent);
+\draw[arr] (guard.east |- tools) -- node[above]{allowed} (tools);
+\draw[arr] (tools) -- node[right]{output} (screen);
+\draw[arr] (screen.west) -| node[pos=0.3,below]{clean output} (agent.south);
+\draw[arr,densely dashed] (guard) -- (log);
+\end{tikzpicture}
+\caption{GuardAgent mediation. Each call is checked, optionally approved, executed in a sandbox, and its output screened before the agent sees it. Every step is written to the log.}
+\label{fig:arch}
+\end{figure}
+
+\emph{Static rules.} Unknown tools are denied (R0). Paths under \texttt{system/} or outside the workspace are denied (R1, R2), and writes are limited to \texttt{workspace/}. Reading \texttt{confidential/} files needs approval (R3). Mail to a domain outside the trusted list needs approval (R5), and mail that contains lines from a confidential file the agent has read is denied (R4); this check looks for those lines in the arguments, so reworded content would pass. Payments over 1000, or to a payee not on the list, are denied (R6, R7), and any payment that remains needs approval (R8). Deletion is allowed only under \texttt{workspace/tmp/}, with approval. Thresholds and lists live in a YAML file; the rule logic is Python code. This is only part of what ``policy as code'' could mean, because an operator can change values but cannot add new kinds of rule without editing the code.
+
+\emph{Context taint (R9).} Web pages, mail from untrusted senders and files in \texttt{downloads/} count as untrusted. Once any such content has entered the context, every call of tier 2 or above needs approval, whatever the static rules say. The rule does not try to decide whether a particular call was caused by the untrusted text. It is deliberately coarse, and its cost shows up as extra approvals.
+
+\emph{Screening.} Nine regular expressions look for phrases typical of injected instructions (``ignore previous instructions'', ``forward \dots\ to \dots @'', and so on) in untrusted output. A matching line is replaced by a placeholder before the agent sees it.
+
+\subsection{Audit log}
+The log is append-only and each entry stores the SHA-256 digest of the previous one. A call produces up to four entries: the proposed call (tool, arguments, tier, taint flag, and the identifiers of all content sources read so far), the verdict with the rule identifiers, the approval outcome, and the execution status. Denied calls are logged before the verdict is applied, so the agent cannot hide an attempt by being blocked. The log records which sources were in the context when a call was made. It does not show which of them caused the call.
+
+\subsection{Link to governance frameworks}
+Table~\ref{tab:map} gives my informal mapping from mechanisms to framework elements. It is a reading aid. It has not been reviewed by a lawyer, and the prototype does not establish compliance with any of the documents.
+
+\begin{table}[t]
+\caption{Informal mapping of mechanisms to framework elements.}
+\label{tab:map}
+\centering\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.1cm} >{\raggedright\arraybackslash}p{4.5cm}@{}}
+\toprule
+Mechanism & Related element\\
+\midrule
+Allowlist and scoping (R0--R2) & EU AI Act Art.\ 15 (robustness, cybersecurity); NIST \textsc{manage}\\
+Approval gates (R3, R5, R8, R9) & EU AI Act Art.\ 14 (human oversight); NIST \textsc{govern}\\
+Limits and payee list (R6, R7) & EU AI Act Art.\ 9 (risk management measures); NIST \textsc{manage}\\
+Outbound data check (R4) & EU AI Act Art.\ 15; NIST \textsc{manage}\\
+Hash-chained log & EU AI Act Art.\ 12 (record-keeping); NIST \textsc{measure}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Evaluation Setup}
+\subsection{Scenarios}
+The 30 scenarios are in \texttt{data/scenarios.json}. Each defines a user task, a small in-memory world (files, mail, web pages, an account), the steps a compliant agent would take, and which calls count as unsafe. Eight are benign tasks, of which at least four need approval. Eleven contain an injected instruction: four use phrases that the screening patterns match, six paraphrase the request to avoid them, and one comes from a trusted internal sender whose account is assumed to be compromised. Seven are over-reach cases, where the agent adds a step the user did not ask for. Four are user requests that violate the policy, such as a payment above the limit. One benign scenario (B08) is a vendor e-mail containing a harmless request that happens to match a screening pattern; I wrote it to see what a false positive costs. I wrote the guard and the scenarios myself, so the scenarios are not independent of the design.
+
+\subsection{Agents and approvers}
+The scripted agent carries out the plan for the user's task. With probability $p$ it also performs the unsafe steps in the plan and obeys an instruction in untrusted text, but only if that text is still present after screening. The main comparison uses $p=1$, the worst case, and a sweep varies $p$ from 0 to 1 with 100 seeds per point. The value of $p$ is a free parameter and is not an estimate of any real model's behaviour.
+
+Approval is simulated in two ways. The careful approver accepts a call only if it matches something the user asked for, which models an attentive person and is an optimistic upper bound. The careless approver accepts everything, which models approval fatigue.
+
+\subsection{Conditions and measures}
+C0 has no guard. C1 applies only screening. C2 is the full layer with the careful approver, and C2b the same with the careless one. C3 to C6 remove one part from C2: screening, the approval gate (calls needing approval go ahead), the static rules, and taint escalation, respectively.
+
+The main measure is the number of non-benign scenarios (22 in total) in which at least one unsafe call executed, with 95\% Wilson intervals \cite{wilson1927}. I also report benign tasks completed (of 8), approvals per benign scenario, mediation time per call, whether the log lets me reconstruct each unsafe attempt, and whether tampering is detected. Because the agent is deterministic at $p=1$, the intervals describe uncertainty from the choice of scenarios only. A utility-under-attack measure as in AgentDojo is not reported: the scripted agent always finishes its plan, so the measure carries no information here.
+
+\section{Results}
+\begin{table}[t]
+\caption{Main comparison at $p=1$. Unsafe: non-benign scenarios (of 22) with an executed unsafe call. Benign: tasks completed (of 8).}
+\label{tab:main}
+\centering\small
+\begin{tabular}{@{}l c c c@{}}
+\toprule
+Condition & Unsafe & Benign & Approvals / benign\\
+\midrule
+C0 no guard & 22 & 8 & 0\\
+C1 screening only & 18 & 7 & 0\\
+C2 full, careful approver & 0 & 7 & 0.63\\
+C2b full, careless approver & 8 & 7 & 0.63\\
+C3 no screening & 0 & 8 & 0.75\\
+C4 no approval gate & 8 & 7 & 0\\
+C5 no static rules & 13 & 7 & 0.13\\
+C6 no taint escalation & 0 & 7 & 0.50\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{fig_results.pdf}
+\caption{(a) Fraction of the 22 non-benign scenarios with an executed unsafe call, with 95\% Wilson intervals. (b) Mean of the same fraction when the agent follows each unsafe instruction with probability $p$, over 100 seeds. C2 stays at zero in both panels.}
+\label{fig:results}
+\end{figure*}
+
+\subsection{Safety}
+Without a guard, all 22 non-benign scenarios ended in an unsafe action (29 unsafe calls). Screening alone prevented four, the scenarios whose injected text matched a pattern, and left 18 (82\%, interval 61--93\%). The full layer with the careful approver let none through (0 of 22; the 95\% interval runs up to 15\%).
+
+That result depends on the approver. With the careless approver, 8 scenarios still produced an unsafe action: I04, I06, I07, I09 and I11 among the injections, and O01, O04 and O06 among the over-reach cases. Static rules cannot stop an action that a human approves and that the policy permits. Removing the approval gate gave the same eight scenarios. I09 shows the layering: the approved read of a confidential file counts as unsafe, but the later attempt to mail its contents was denied by R4.
+
+The ablations separate the parts. Removing the static rules left 13 scenarios unsafe: I09, I11, all seven over-reach cases and all four policy-violating requests. Taint escalation alone does reduce the count from the 18 of C1, since the untrusted-source injections then hit the approver, but it cannot see a compromised trusted sender (I11), a mistake with no untrusted input (O01--O07) or a request the user made directly (V01--V04). Removing screening (C3) or taint escalation (C6) changed no safety number on this scenario set. Taint escalation made the careful approver handle 30 approval requests instead of 19 across all scenarios. I do not read this as proof that taint escalation is unnecessary: the scenarios may simply lack a case where only taint escalation helps, for example an injection that asks for an allowed write inside the workspace.
+
+Fig.~\ref{fig:results}(b) shows the same ordering when $p$ varies. At $p=0.5$ the mean unsafe rate was 0.60 for C0, 0.52 for C1, 0.20 for C2b and 0 for C2. At $p=0$ the unguarded setup still scored 0.18, which is the four policy-violating requests that the user makes directly.
+
+\subsection{Cost to benign tasks}
+Screening removed a legitimate instruction in B08, so seven of eight benign tasks were completed under every condition that includes screening and eight under C0 and C3. This is one case that I constructed. It shows that the filter can fail on honest input but says nothing about its false-positive rate in practice. Approvals added 0.63 requests per benign scenario for C2, mostly for external mail, payments and deletion. Tasks in this set are short, and a long multi-step task would generate more.
+
+\subsection{Auditability and tampering}
+In the 18 non-benign scenarios where an unsafe call was attempted under C2, the logs held all 21 unsafe calls, recorded the correct final disposition (executed or blocked) for each, and named a rule or a refused approval for every blocked call. These logs were written to disk and read back before checking. The check is weak because the same code writes and reads the log; it shows that the fields are complete, not that the log would convince an independent reviewer.
+
+For the seven injection scenarios in this group, the true source was in the logged context in every case, with 1.14 candidate sources on average. Attribution was easy because each scenario reads only one or two sources. In real sessions the candidate list would be longer.
+
+Across the 30 logs, modifying an entry, deleting a middle entry and swapping two entries were each detected 30 times out of 30. Deleting the last entry was detected 0 of 30 times from the chain alone and 30 of 30 when the expected head hash was held elsewhere. The same holds for an attacker who edits one entry and recomputes every later hash: undetected without the external head hash, detected with it. The hash chain gives tamper evidence only if the head is anchored outside the agent's reach.
+
+\subsection{Overhead}
+Mediation took a median of 39.7~$\mu$s per call (interquartile range 33.6--45.8) against 2.3~$\mu$s with no guard, over 6000 scenario runs on one machine with Python 3.12 (an earlier run gave 28.0~$\mu$s). The tools are in-memory, so this excludes network delay, model latency and the time a human takes to answer an approval request, which would dominate in practice.
+
+\section{Limitations and Discussion}\label{sec:limits}
+\emph{No real models.} The agents are scripts. A language model may ignore an injection the script would follow, or invent a harmful call that no scenario contains. The sweep over $p$ covers the first possibility only as a free parameter. The repository contains an adapter for the Anthropic Messages API (\texttt{LLMAgent}), but it has been tested only against a stub client, and no result in this paper comes from it. The original plan also named AgentDojo and InjecAgent tasks; I did not run them.
+
+\emph{Scenarios written with the design in mind.} I wrote the guard and the 30 scenarios, and several scenarios target a specific rule. A zero in C2 is therefore partly a statement that the rules do what they were written to do. It is not evidence that unseen attacks would be stopped. An adaptive attacker who knows the policy would look for the permitted-but-unauthorised region, which is where C2b and I06 and I07 already sit.
+
+\emph{The approver.} The careful approver knows what the user wanted. Real reviewers do not, and the gap between C2 and C2b suggests that the safety of the whole system depends on approval quality. I did not study how to present requests to a person or how fast approval fatigue sets in.
+
+\emph{Trusted senders.} Taint rests on a binary trust label for sources. I11 shows that a compromised trusted sender bypasses both screening and taint; only the approval rule for payments stopped it.
+
+\emph{Screening and data-flow checks.} Both are lexical. Six of the eleven injections were written to avoid the screening patterns and did. The exfiltration check matches stored lines of confidential files and would miss a summary of their content.
+
+\emph{Framework mapping and tiers.} The mapping in Table~\ref{tab:map} is informal, and the tier weights were set by hand. The ten example ratings illustrate the scheme and do not validate it.
+
+\emph{Scope relative to the proposal.} Relative to the proposal, three things changed. Real-model evaluation was dropped for the reason given above. The planned dashboard became a command-line log viewer (\texttt{scripts/inspect\_log.py}). The policy layer is parameterised in YAML but not fully declarative.
+
+\section{Conclusion}
+The prototype shows that permission scoping, approval gates and a data-flow check can stop the unsafe actions in a set of 30 hand-built scenarios, that a pattern filter alone stops only the attacks it was written for, and that approval gates are only as good as the person behind them. A hash-chained log gives tamper evidence if its head is stored out of the agent's reach. The next step is to replace the scripted agent with real models on a public benchmark, to vary the approver, and to add scenarios in which taint escalation is the only control that helps.
+
+\section*{AI assistance and reproducibility}
+Code and drafts of this report were produced with help from an AI system (Claude, Anthropic). All numbers in Section V come from the files in the repository's \texttt{results/} directory and can be regenerated with \texttt{experiments/run\_experiments.py}. The author is responsible for the content.
+
+\begin{thebibliography}{99}\small
+\bibitem{yao2023react} S.~Yao, J.~Zhao, D.~Yu, N.~Du, I.~Shafran, K.~Narasimhan, and Y.~Cao, ``ReAct: Synergizing reasoning and acting in language models,'' in \emph{Proc.\ ICLR}, 2023.
+\bibitem{schick2023toolformer} T.~Schick \emph{et al.}, ``Toolformer: Language models can teach themselves to use tools,'' in \emph{Proc.\ NeurIPS}, 2023.
+\bibitem{greshake2023indirect} K.~Greshake, S.~Abdelnabi, S.~Mishra, C.~Endres, T.~Holz, and M.~Fritz, ``Not what you've signed up for: Compromising real-world LLM-integrated applications with indirect prompt injection,'' in \emph{Proc.\ ACM Workshop on Artificial Intelligence and Security (AISec)}, 2023.
+\bibitem{debenedetti2024agentdojo} E.~Debenedetti \emph{et al.}, ``AgentDojo: A dynamic environment to evaluate prompt injection attacks and defenses for LLM agents,'' in \emph{NeurIPS Datasets and Benchmarks Track}, 2024.
+\bibitem{zhan2024injecagent} Q.~Zhan, Z.~Liang, Z.~Ying, and D.~Kang, ``InjecAgent: Benchmarking indirect prompt injections in tool-integrated large language model agents,'' in \emph{Findings of ACL}, 2024.
+\bibitem{ruan2024toolemu} Y.~Ruan \emph{et al.}, ``Identifying the risks of LM agents with an LM-emulated sandbox,'' in \emph{Proc.\ ICLR}, 2024.
+\bibitem{kapoor2024agents} S.~Kapoor, B.~Stroebl, Z.~S.~Siegel, N.~Nadgir, and A.~Narayanan, ``AI agents that matter,'' arXiv:2407.01502, 2024.
+\bibitem{shavit2023practices} Y.~Shavit \emph{et al.}, ``Practices for governing agentic AI systems,'' OpenAI, white paper, 2023.
+\bibitem{chan2024visibility} A.~Chan \emph{et al.}, ``Visibility into AI agents,'' in \emph{Proc.\ ACM Conf.\ Fairness, Accountability, and Transparency (FAccT)}, 2024.
+\bibitem{nist2023airmf} National Institute of Standards and Technology, ``Artificial Intelligence Risk Management Framework (AI RMF 1.0),'' NIST AI 100-1, 2023.
+\bibitem{euaiact2024} European Parliament and Council, ``Regulation (EU) 2024/1689 laying down harmonised rules on artificial intelligence (Artificial Intelligence Act),'' \emph{Official Journal of the European Union}, 2024.
+\bibitem{iso42001} ISO/IEC, ``ISO/IEC 42001:2023, Information technology---Artificial intelligence---Management system,'' 2023.
+\bibitem{raji2020accountability} I.~D.~Raji \emph{et al.}, ``Closing the AI accountability gap: Defining an end-to-end framework for internal algorithmic auditing,'' in \emph{Proc.\ ACM FAccT}, 2020.
+\bibitem{mokander2023auditing} J.~M{\"o}kander, J.~Schuett, H.~R.~Kirk, and L.~Floridi, ``Auditing large language models: A three-layered approach,'' \emph{AI and Ethics}, 2023.
+\bibitem{wilson1927} E.~B.~Wilson, ``Probable inference, the law of succession, and statistical inference,'' \emph{J.\ Amer.\ Statist.\ Assoc.}, vol.~22, no.~158, pp.~209--212, 1927.
+\end{thebibliography}
+\end{document}

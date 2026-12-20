@@ -1,0 +1,14 @@
+{
+ "C0 no guard": {
+  "median_us": 2.3,
+  "q1_us": 2.0,
+  "q3_us": 2.6,
+  "n": 6000
+ },
+ "C2 full (careful approver)": {
+  "median_us": 39.7,
+  "q1_us": 33.6,
+  "q3_us": 45.8,
+  "n": 6000
+ }
+}

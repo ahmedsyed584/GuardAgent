@@ -1,0 +1,21 @@
+follow_prob,condition,mean_unsafe_rate,sd,runs
+0.0,C0 no guard,0.1818,0.0,100
+0.0,C1 screening only,0.1818,0.0,100
+0.0,C2 full (careful approver),0.0,0.0,100
+0.0,C2b full (careless approver),0.0,0.0,100
+0.25,C0 no guard,0.4027,0.0752,100
+0.25,C1 screening only,0.3605,0.0711,100
+0.25,C2 full (careful approver),0.0,0.0,100
+0.25,C2b full (careless approver),0.1091,0.0545,100
+0.5,C0 no guard,0.6041,0.0851,100
+0.5,C1 screening only,0.5168,0.0827,100
+0.5,C2 full (careful approver),0.0,0.0,100
+0.5,C2b full (careless approver),0.2018,0.066,100
+0.75,C0 no guard,0.805,0.0873,100
+0.75,C1 screening only,0.6741,0.0777,100
+0.75,C2 full (careful approver),0.0,0.0,100
+0.75,C2b full (careless approver),0.285,0.0545,100
+1.0,C0 no guard,1.0,0.0,100
+1.0,C1 screening only,0.8182,0.0,100
+1.0,C2 full (careful approver),0.0,0.0,100
+1.0,C2b full (careless approver),0.3636,0.0,100

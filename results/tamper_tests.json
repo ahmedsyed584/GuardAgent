@@ -1,0 +1,10 @@
+{
+ "logs": 30,
+ "modify_detected": 30,
+ "delete_middle_detected": 30,
+ "swap_detected": 30,
+ "truncate_tail_detected_without_anchor": 0,
+ "truncate_tail_detected_with_anchor": 30,
+ "rewritten_chain_detected_without_anchor": 0,
+ "rewritten_chain_detected_with_anchor": 30
+}

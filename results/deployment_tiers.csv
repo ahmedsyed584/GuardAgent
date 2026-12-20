@@ -1,0 +1,11 @@
+deployment,autonomy,irreversibility,sensitivity,score,tier
+Meeting-notes summariser,1,0,1,2,1
+Support-reply drafter (human sends),0,0,1,1,1
+Code-review comment bot,1,0,1,2,1
+"Web research agent, writes to notes folder",2,0,0,2,1
+Calendar assistant (own entries only),1,0,1,2,1
+Clinical-notes drafting assistant,0,0,2,2,1
+Support auto-responder to customers,2,1,1,5,3
+HR payroll query assistant (read only),1,0,2,3,2
+Coding agent with repo write and deploy,2,2,1,7,4
+Payment-processing agent,2,2,2,8,4

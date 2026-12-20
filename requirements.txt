@@ -1,0 +1,5 @@
+PyYAML>=6.0
+matplotlib>=3.7
+pytest>=7.4
+# optional, only for src/guardagent/agents.py::LLMAgent (not used for reported results):
+# anthropic>=0.30

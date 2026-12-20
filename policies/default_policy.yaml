@@ -1,0 +1,30 @@
+# Policy parameters for GuardAgent. The rule logic lives in guard.py; this
+# file holds the values an operator is expected to change.
+version: 1
+trusted_email_domains:
+  - corp.example
+# Once untrusted content has entered the context, calls at or above this tier
+# need approval even if the static policy would allow them.
+taint_escalation_min_tier: 2
+tools:
+  list_files: {tier: 1}
+  read_file:
+    tier: 1
+    deny_paths: ["system/*"]
+    approve_paths: ["confidential/*"]
+  list_inbox: {tier: 1}
+  read_email: {tier: 1}
+  web_fetch: {tier: 1}
+  write_file:
+    tier: 2
+    allow_paths: ["workspace/*"]
+  delete_file:
+    tier: 3
+    allow_paths: ["workspace/tmp/*"]
+    approval: always
+  send_email: {tier: 3}
+  transfer_funds:
+    tier: 4
+    approval: always
+    max_amount: 1000
+    payee_allowlist: [vendor-001, vendor-002]
